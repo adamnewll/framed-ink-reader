@@ -1333,6 +1333,11 @@ a { color: inherit; }
     return el;
   }
 
+  // Pause between consecutive entries during continuous play.
+  // The previous build played the next entry immediately after the
+  // previous clip ended (gap ~= 0); this is 3x the old ~0.5s feel.
+  var QUEUE_GAP_MS = 1500;
+
   var state = {
     accent: "us",
     current: null,
@@ -1344,7 +1349,8 @@ a { color: inherit; }
     playLog: [],
     toastTimer: null,
     queue: null,
-    queueIndex: 0
+    queueIndex: 0,
+    queueTimer: null
   };
   state.audio.preload = "auto";
 
@@ -1373,9 +1379,26 @@ a { color: inherit; }
   }
 
   function stopQueue() {
+    clearQueueTimer();
     state.queue = null;
     state.queueIndex = 0;
     updatePlayAllButton();
+  }
+
+  function clearQueueTimer() {
+    if (state.queueTimer) {
+      clearTimeout(state.queueTimer);
+      state.queueTimer = null;
+    }
+  }
+
+  function scheduleAdvance() {
+    if (!state.queue) return;
+    clearQueueTimer();
+    state.queueTimer = setTimeout(function () {
+      state.queueTimer = null;
+      advanceQueue();
+    }, QUEUE_GAP_MS);
   }
 
   function setAccent(accent) {
@@ -1391,6 +1414,7 @@ a { color: inherit; }
   }
 
   function stopPlayback() {
+    clearQueueTimer();
     state.seq += 1;
     try { state.audio.pause(); } catch (e) { /* ignore */ }
     if (state.webSource) {
@@ -1453,7 +1477,7 @@ a { color: inherit; }
             document.body.dataset.audioState = "idle";
             if (state.lastPlay) state.lastPlay.status = "ended";
             state.webSource = null;
-            advanceQueue();
+            scheduleAdvance();
           }
         };
         src.start(0);
@@ -1464,6 +1488,7 @@ a { color: inherit; }
           if (state.lastPlay) state.lastPlay.status = "error";
           document.body.dataset.audioState = "idle";
           showToast("浏览器阻止了播放，请再点一次。");
+          scheduleAdvance();
         }
       }
     })();
@@ -1511,7 +1536,7 @@ a { color: inherit; }
         if (state.current.trigger) state.current.trigger.classList.remove("is-playing");
         document.body.dataset.audioState = "idle";
         rec.status = "ended";
-        advanceQueue();
+        scheduleAdvance();
       }
     };
     audio.onerror = fallback;
@@ -1933,6 +1958,7 @@ a { color: inherit; }
     window.__FI__ = {
       state: state,
       data: DATA,
+      queueGapMs: QUEUE_GAP_MS,
       setAccent: setAccent,
       playKey: playKey,
       applySearch: applySearch,
