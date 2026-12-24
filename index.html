@@ -343,6 +343,9 @@ a { color: inherit; }
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  border: 0;
+  cursor: pointer;
+  font-family: inherit;
   text-decoration: none;
   border-radius: 999px;
   padding: 10px 18px;
@@ -354,6 +357,8 @@ a { color: inherit; }
 .btn:hover { transform: translateY(-2px); }
 .btn.primary { background: var(--terracotta); color: #fff8ed; box-shadow: 0 8px 20px rgba(181, 84, 59, 0.3); }
 .btn.primary:hover { background: #c56348; }
+.btn.primary.is-playing { background: var(--ink); color: var(--paper-soft); box-shadow: 0 8px 20px rgba(33, 30, 26, 0.28); }
+.btn.primary.is-playing:hover { background: #000; }
 .btn.ghost { border: 1px solid rgba(248, 242, 231, 0.32); color: var(--paper-soft); }
 .btn.ghost:hover { border-color: var(--mustard); background: rgba(198, 148, 60, 0.1); }
 
@@ -1178,7 +1183,8 @@ a { color: inherit; }
         <p class="hero-cn">把每一格画面，读成一场视觉叙事。</p>
         <p class="hero-desc">专业术语、进阶生词、短语搭配与自测复习，全部收进一个离线网页。<br>点一下英文，听美式与英式两种发音。</p>
         <div class="hero-actions">
-          <a class="btn primary" href="#terms">开始点读</a>
+          <button type="button" class="btn primary" id="playAll" data-play-all aria-pressed="false" title="按术语、生词、短语的顺序连续朗读全部词条">▶ 连续朗读全部词条</button>
+          <a class="btn ghost" href="#terms">开始点读</a>
           <a class="btn ghost" href="#guide">怎么用</a>
         </div>
         <div class="hero-stats" aria-label="内容统计">
@@ -1230,8 +1236,8 @@ a { color: inherit; }
         </article>
         <article class="guide-card">
           <span class="guide-num">03</span>
-          <h3>搜索与自测</h3>
-          <p>按英文、中文释义或页码筛选；自测题先自己回答，再展开答案与解析。所有内容与音频都已内嵌，断网也能用。</p>
+          <h3>搜索、自测与连读</h3>
+          <p>按英文、中文释义或页码筛选；自测题先自己回答，再展开答案。点“连续朗读全部词条”会按术语→生词→短语自动连播，再点一次停止。</p>
           <div class="mini-demo"><span>p.025</span><small>搜索页码</small></div>
         </article>
       </div>
@@ -1336,7 +1342,9 @@ a { color: inherit; }
     ctx: null,
     lastPlay: null,
     playLog: [],
-    toastTimer: null
+    toastTimer: null,
+    queue: null,
+    queueIndex: 0
   };
   state.audio.preload = "auto";
 
@@ -1353,6 +1361,21 @@ a { color: inherit; }
       b.classList.toggle("is-current", on);
       b.setAttribute("aria-pressed", on ? "true" : "false");
     });
+  }
+
+  function updatePlayAllButton() {
+    var active = !!state.queue;
+    $$("[data-play-all]").forEach(function (b) {
+      b.classList.toggle("is-playing", active);
+      b.setAttribute("aria-pressed", active ? "true" : "false");
+      b.textContent = active ? "■ 停止连续朗读" : "▶ 连续朗读全部词条";
+    });
+  }
+
+  function stopQueue() {
+    state.queue = null;
+    state.queueIndex = 0;
+    updatePlayAllButton();
   }
 
   function setAccent(accent) {
@@ -1401,6 +1424,7 @@ a { color: inherit; }
   function hideVoiceBar() {
     stopPlayback();
     state.current = null;
+    stopQueue();
     var bar = $("#voiceBar");
     if (bar) { bar.classList.remove("is-open"); bar.hidden = true; }
   }
@@ -1429,6 +1453,7 @@ a { color: inherit; }
             document.body.dataset.audioState = "idle";
             if (state.lastPlay) state.lastPlay.status = "ended";
             state.webSource = null;
+            advanceQueue();
           }
         };
         src.start(0);
@@ -1444,13 +1469,18 @@ a { color: inherit; }
     })();
   }
 
-  function playKey(key, accent, display, trigger) {
+  function playKey(key, accent, display, trigger, fromQueue) {
     var pair = DATA.audioMap && DATA.audioMap[key];
     if (!pair) { showToast("这个词的音频暂时缺失。"); return; }
     var cid = pair[accent];
     var uri = cid && AUDIO[cid];
     if (!uri) { showToast("这个词的音频暂时缺失。"); return; }
 
+    if (!fromQueue) {
+      state.queue = null;
+      state.queueIndex = 0;
+      updatePlayAllButton();
+    }
     stopPlayback();
     var seq = ++state.seq;
     state.current = { key: key, accent: accent, display: display, trigger: trigger, seq: seq };
@@ -1481,6 +1511,7 @@ a { color: inherit; }
         if (state.current.trigger) state.current.trigger.classList.remove("is-playing");
         document.body.dataset.audioState = "idle";
         rec.status = "ended";
+        advanceQueue();
       }
     };
     audio.onerror = fallback;
@@ -1520,6 +1551,51 @@ a { color: inherit; }
       parent.appendChild(b);
     });
     return parent;
+  }
+
+  function buildPlaylist() {
+    var byId = {};
+    ["terms", "vocab", "phrases"].forEach(function (group) {
+      (DATA[group] || []).forEach(function (entry) { byId[entry.id] = entry; });
+    });
+    return $$(".entry-card").map(function (card) {
+      var entry = byId[card.dataset.entryId];
+      return entry ? { key: entry.phraseKey, display: entry.en, id: entry.id } : null;
+    }).filter(Boolean);
+  }
+
+  function playQueueItem(index) {
+    if (!state.queue || !state.queue[index]) return;
+    var item = state.queue[index];
+    var card = $('[data-entry-id="' + item.id + '"]');
+    if (card) {
+      var rect = card.getBoundingClientRect();
+      if (rect.top < 0 || rect.bottom > window.innerHeight) {
+        card.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+    }
+    playKey(item.key, state.accent, item.display, card || null, true);
+  }
+
+  function advanceQueue() {
+    if (!state.queue) return;
+    if (state.queueIndex + 1 >= state.queue.length) {
+      stopQueue();
+      return;
+    }
+    state.queueIndex += 1;
+    playQueueItem(state.queueIndex);
+  }
+
+  function togglePlayAll() {
+    if (state.queue) { hideVoiceBar(); return; }
+    clearSearch();
+    stopPlayback();
+    state.current = null;
+    state.queue = buildPlaylist();
+    state.queueIndex = 0;
+    updatePlayAllButton();
+    if (state.queue.length) playQueueItem(0);
   }
 
   function makeSpeakBtn(accent, key, display) {
@@ -1572,6 +1648,7 @@ a { color: inherit; }
   function makeTermCard(entry) {
     var card = h("article", "entry-card term-card");
     card.dataset.search = entry.search;
+    card.dataset.entryId = entry.id;
     card.appendChild(buildHead(entry, "term"));
     card.appendChild(h("p", "zh-gloss", entry.zh));
     card.appendChild(usageBlock("用法", entry.useParts));
@@ -1587,6 +1664,7 @@ a { color: inherit; }
   function makeVocabCard(entry) {
     var card = h("article", "entry-card vocab-card");
     card.dataset.search = entry.search;
+    card.dataset.entryId = entry.id;
     card.appendChild(buildHead(entry, "vocab"));
     card.appendChild(h("p", "zh-gloss", entry.zh));
     card.appendChild(usageBlock("语境", entry.useParts));
@@ -1606,6 +1684,7 @@ a { color: inherit; }
   function makePhraseCard(entry) {
     var card = h("article", "entry-card phrase-card");
     card.dataset.search = entry.search;
+    card.dataset.entryId = entry.id;
     card.appendChild(buildHead(entry, "phrase"));
     card.appendChild(h("p", "zh-gloss", entry.zh));
     card.appendChild(usageBlock("语境", entry.useParts));
@@ -1819,7 +1898,7 @@ a { color: inherit; }
       b.addEventListener("click", function () {
         var a = b.dataset.accent;
         setAccent(a);
-        if (state.current) playKey(state.current.key, a, state.current.display, state.current.trigger);
+        if (state.current) playKey(state.current.key, a, state.current.display, state.current.trigger, !!state.queue);
       });
     });
     var close = $("#voiceClose");
@@ -1842,6 +1921,10 @@ a { color: inherit; }
 
     var demo = $("#demoWord");
     if (demo) demo.addEventListener("click", function () { playKey("chiaroscuro", state.accent, "chiaroscuro", demo); });
+    $$("[data-play-all]").forEach(function (b) {
+      b.addEventListener("click", togglePlayAll);
+    });
+    updatePlayAllButton();
 
     document.addEventListener("keydown", function (e) {
       if (e.key === "Escape") { clearSearch(); hideVoiceBar(); }
